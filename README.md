@@ -28,7 +28,7 @@ python register.py  # 注册 gkbilishare:// 协议
 
 ## 支持的页面类型
 
-| 页面 | URL 格式 | 分享链接 |
+| 页面 | URL 格式 | 分享链接（短链域名可选，示例为默认 `b23.tv`） |
 |------|----------|----------|
 | 普通视频 | `/video/BVxxx` | `b23.tv/BVxxx` |
 | 普通视频（av 兼容） | `/video/av170001` | `b23.tv/av170001` |
@@ -37,6 +37,8 @@ python register.py  # 注册 gkbilishare:// 协议
 | 番剧季度 | `/bangumi/play/ss123` | `b23.tv/ss123` |
 
 > 普通视频同时兼容 av 号页面，分享链接输出随页面/输入形式（av 输入输出 `b23.tv/av…`，BV 输入输出 `b23.tv/BV…`）。
+>
+> 分享链接的短链域名可切换，共 6 个 B 站官方短链域名可选（默认 `b23.tv`），切换方式见下文「输出短链域名」。
 
 ## 支持的输入格式（Python CLI）
 
@@ -45,6 +47,31 @@ python register.py  # 注册 gkbilishare:// 协议
 - `https://www.bilibili.com/video/BV1xx411c7mD`
 - `https://www.bilibili.com/video/av170001`
 - `https://b23.tv/BV1xx411c7mD`
+- `https://bili2233.cn/BV1xx411c7mD`（也支持 `bili22.cn`、`bili23.cn`、`bili33.cn`、`bili23.tv`）
 - `https://b23.tv/av170001`
 - `https://www.bilibili.com/bangumi/play/ep1183104`
 - `https://b23.tv/ss73077`
+
+## 输出短链域名
+
+生成的分享链接默认使用 `b23.tv`，可切换为以下 6 个 B 站官方短链域名（均在役并行服务）：
+
+- `b23.tv`（默认）
+- `bili2233.cn`
+- `bili22.cn`
+- `bili23.cn`
+- `bili33.cn`
+- `bili23.tv`
+
+### JS 油猴脚本
+
+点击 Tampermonkey 图标，菜单中「🌐 输出短链域名：…」一组菜单项对应上述 6 个域名，当前选中项文案末尾带 `✓` 标记；点击要使用的域名即保存选择并立即生效，菜单的 `✓` 标记随之刷新，选择跨页面保存。
+
+### Python CLI
+
+通过 `--short-domain`（短别名 `-d`）参数指定输出域名，默认 `b23.tv`：
+
+```bash
+python main.py --short-domain bili2233.cn BV1xx411c7mD
+python main.py -d bili33.cn https://b23.tv/ss73077
+```

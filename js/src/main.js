@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 富文本分享
 // @namespace    https://cool-gk.cn/
-// @version      0.8
+// @version      0.9
 // @description  从分享链接提取 BV 号/av 号并复制视频信息（HTML 格式）——替换原分享按钮行为
 // @author       cool-gk
 // @match        https://www.bilibili.com/video/*
@@ -10,6 +10,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
 // @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // @grant        GM_setClipboard
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -17,6 +18,11 @@
 
 (function () {
     'use strict';
+
+    // B 站官方短链域名清单（输出分享链接时可切换），默认 b23.tv
+    const SHORT_DOMAINS = ['b23.tv', 'bili2233.cn', 'bili22.cn', 'bili23.cn', 'bili33.cn', 'bili23.tv'];
+    const DEFAULT_SHORT_DOMAIN = 'b23.tv';
+    const SHORT_DOMAIN_KEY = 'shortDomain';
 
     const NOTIFY_KEY = 'notifyEnabled';
 
@@ -50,9 +56,56 @@
         showNotification(enabled ? '消息通知已开启' : '消息通知已关闭（仍会写入控制台）');
     }
 
+    // ----- 输出短链域名选择 -----
+    // 「输出短链域名」菜单项 ID 列表，用于切换后注销旧项并重新注册以刷新 ✓ 标记
+    let shortDomainMenuIds = [];
+
+    /**
+     * 读取当前输出短链域名
+     * @returns {string} 当前所选短链域名
+     */
+    function getShortDomain() {
+        return GM_getValue(SHORT_DOMAIN_KEY, DEFAULT_SHORT_DOMAIN);
+    }
+
+    /**
+     * 使用当前所选域名构建输出分享短链接
+     * @param {string} shareId - 分享标识（如 BVxxx / avxxx / epxxx / ssxxx）
+     * @returns {string} 短链接
+     */
+    function buildShortUrl(shareId) {
+        return `https://${getShortDomain()}/${shareId}`;
+    }
+
+    /**
+     * 注册「输出短链域名」菜单项：每个域名注册一项，当前选中项文案末尾加 ✓
+     */
+    function registerShortDomainMenus() {
+        const current = getShortDomain();
+        shortDomainMenuIds = SHORT_DOMAINS.map((domain) => {
+            return GM_registerMenuCommand(`🌐 输出短链域名：${domain}${domain === current ? ' ✓' : ''}`, () => {
+                GM_setValue(SHORT_DOMAIN_KEY, domain);
+                showNotification(`输出短链域名已切换为 ${domain}`);
+                unregisterShortDomainMenus();
+                registerShortDomainMenus();
+            });
+        });
+    }
+
+    /**
+     * 注销「输出短链域名」菜单项
+     */
+    function unregisterShortDomainMenus() {
+        for (const id of shortDomainMenuIds) {
+            GM_unregisterMenuCommand(id);
+        }
+        shortDomainMenuIds = [];
+    }
+
     // 注册油猴菜单命令（手动触发）
     GM_registerMenuCommand("📤 富文本分享视频", doShare);
     GM_registerMenuCommand(isNotificationEnabled() ? '🔔 消息通知：开启（点击关闭）' : '🔔 消息通知：关闭（点击开启）', toggleNotification);
+    registerShortDomainMenus();
 
     /**
      * 核心分享函数：获取视频信息并复制 HTML 到剪贴板
@@ -70,7 +123,7 @@
                     showNotification('获取番剧信息失败，请检查网络');
                     return;
                 }
-                const shortUrl = `https://b23.tv/${pgcMatch[1]}${pgcMatch[2]}`;
+                const shortUrl = buildShortUrl(`${pgcMatch[1]}${pgcMatch[2]}`);
                 const html = `「${info.title}」<br><a href="${shortUrl}">${shortUrl}</a><br><img src="${info.pic}" alt="${info.title}">`;
                 GM_setClipboard(html, 'html');
                 showNotification('番剧信息已复制到剪贴板（HTML 格式）');
@@ -93,9 +146,9 @@
                 return;
             }
 
-            // 分享链接输出随页面形式：av 页输出 b23.tv/av…，BV 页输出 b23.tv/BV…
+            // 分享链接输出随页面形式：av 页输出 /av…，BV 页输出 /BV…（域名随油猴菜单选择）
             const shareId = kind === 'av' ? `av${videoId}` : videoId;
-            const shortLink = `https://b23.tv/${shareId}`;
+            const shortLink = buildShortUrl(shareId);
             const html = `「${info.title}」——${info.owner}<br><a href="${shortLink}">${shortLink}</a><br><img src="${info.pic}" alt="${info.title}">`;
 
             GM_setClipboard(html, 'html');

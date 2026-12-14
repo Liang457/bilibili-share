@@ -1,9 +1,14 @@
+import argparse
 import re
 import sys
 from urllib.parse import urlencode
 
 import requests
 from clipboard_util import set_html
+
+# B 站官方短链域名清单（供 choices 与正则共用），默认 b23.tv
+SHORT_DOMAINS = ("b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn", "bili33.cn", "bili23.tv")
+DEFAULT_SHORT_DOMAIN = "b23.tv"
 
 # 自定义 User-Agent
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:148.0) Gecko/20100101 Firefox/148.0"
@@ -15,11 +20,14 @@ API_HEADERS = {
 
 def extract_short_url(text: str) -> str | None:
     """
-    从文本中提取 b23.tv 短链接（返回完整的 URL）。
+    从文本中提取 B 站官方短链接（返回完整的 URL）。
+    支持域名：b23.tv、bili2233.cn、bili22.cn、bili23.cn、bili33.cn、bili23.tv
     匹配格式如：b23.tv/xxxxxx 或 https://b23.tv/xxxxxx
     """
-    # 匹配 b23.tv/ 后跟字母数字，可能带路径参数
-    pattern = r'https?://b23\.tv/[\w]+|b23\.tv/[\w]+'
+    # 动态构建域名交替：re.escape 处理点号，按域名长度降序排列，避免 bili22.cn 提前截断 bili2233.cn
+    alternation = '|'.join(re.escape(domain) for domain in sorted(SHORT_DOMAINS, key=len, reverse=True))
+    # 匹配 官方短链域名/ 后跟字母数字，可能带路径参数
+    pattern = rf'https?://(?:{alternation})/[\w]+|(?:{alternation})/[\w]+'
     match = re.search(pattern, text)
     if match:
         url = match.group(0)
@@ -153,9 +161,9 @@ def fetch_bangumi_info(**kwargs) -> dict:
         'pic': result.get('cover', '')
     }
 
-def build_html_clip(share_id: str, title: str, owner: str, pic_url: str) -> str:
+def build_html_clip(share_id: str, title: str, owner: str, pic_url: str, short_domain: str = DEFAULT_SHORT_DOMAIN) -> str:
     """生成要放入剪贴板的 HTML 内容"""
-    short_url = f"https://b23.tv/{share_id}"
+    short_url = f"https://{short_domain}/{share_id}"
     html = (
         f"「{title}」——{owner}<br>"
         f"<a href='{short_url}'>{short_url}</a><br>"
@@ -163,7 +171,7 @@ def build_html_clip(share_id: str, title: str, owner: str, pic_url: str) -> str:
     )
     return html
 
-def handle_pgc(pgc_type: str, pgc_id: str, input_text: str):
+def handle_pgc(pgc_type: str, pgc_id: str, input_text: str, short_domain: str = DEFAULT_SHORT_DOMAIN):
     """处理番剧/电影/电视剧：调 API、拼 HTML、写剪贴板。不返回（成功 exit，失败 sys.exit）。"""
     param = {'ep_id': pgc_id} if pgc_type == 'ep' else {'season_id': pgc_id}
     try:
@@ -175,7 +183,7 @@ def handle_pgc(pgc_type: str, pgc_id: str, input_text: str):
     print(f"标题: {info['title']}")
     print(f"封面: {info['pic']}")
 
-    short_url = f"https://b23.tv/{pgc_type}{pgc_id}"
+    short_url = f"https://{short_domain}/{pgc_type}{pgc_id}"
     html_content = f"「{info['title']}」<br><a href='{short_url}'>{short_url}</a><br><img src='{info['pic']}' alt='{info['title']}'>"
 
     try:
@@ -186,9 +194,16 @@ def handle_pgc(pgc_type: str, pgc_id: str, input_text: str):
         sys.exit(1)
 
 def main():
-    # 处理命令行参数：如果提供了参数，则将其作为输入文本；否则交互式输入
-    if len(sys.argv) > 1:
-        input_text = ' '.join(sys.argv[1:])
+    parser = argparse.ArgumentParser(description="B站视频信息提取助手：从分享链接/BV号/av号提取信息并复制富文本到剪贴板")
+    parser.add_argument('input', nargs='*',
+                        help='分享链接或BV号/av号（多个参数将以空格拼接）；留空则进入交互式输入')
+    parser.add_argument('-d', '--short-domain', choices=SHORT_DOMAINS, default=DEFAULT_SHORT_DOMAIN,
+                        help='输出分享链接使用的短链域名，默认 b23.tv')
+    args = parser.parse_args()
+
+    # 处理命令行参数：如果提供了位置参数，则将其拼接为输入文本；否则交互式输入
+    if args.input:
+        input_text = ' '.join(args.input)
         print(f"使用命令行参数作为输入: {input_text}")
     else:
         print("B站视频信息提取助手")
@@ -202,7 +217,7 @@ def main():
     pgc_match = re.search(r'/bangumi/play/(ep|ss)(\d+)', input_text)
     if pgc_match:
         print(f"检测到番剧/电影/电视剧 ({pgc_match.group(0)})")
-        handle_pgc(pgc_match.group(1), pgc_match.group(2), input_text)
+        handle_pgc(pgc_match.group(1), pgc_match.group(2), input_text, short_domain=args.short_domain)
         return
 
     # 识别结果统一用 (kind, id) 表示：kind 为 'bv'/'av'，id 为 BV 号或 av 数字串
@@ -219,7 +234,7 @@ def main():
         if resolved:
             if resolved['type'] in ('ep', 'ss'):
                 print(f"通过短链接解析到番剧 ({resolved['type']}{resolved['id']})")
-                handle_pgc(resolved['type'], resolved['id'], input_text)
+                handle_pgc(resolved['type'], resolved['id'], input_text, short_domain=args.short_domain)
                 return
             kind, vid = resolved['type'], resolved['id']
             print(f"通过短链接解析到 {'av 号' if kind == 'av' else 'BV 号'}: {'av' + vid if kind == 'av' else vid}")
@@ -247,9 +262,11 @@ def main():
         print("  - https://www.bilibili.com/video/BV1xx411c7mD")
         print("  - https://www.bilibili.com/video/av170001")
         print("  - https://b23.tv/xxxxxx")
+        print("  - https://bili2233.cn/xxxxxx（也支持 bili22.cn、bili23.cn、bili33.cn、bili23.tv）")
         print("  - https://b23.tv/av170001")
         print("  - https://www.bilibili.com/bangumi/play/ep1183104")
         print("  - https://b23.tv/ss73077")
+        print("  - 输出域名可用 --short-domain（-d）指定，默认 b23.tv")
         sys.exit(1)
 
     # 获取视频信息
@@ -263,9 +280,9 @@ def main():
     print(f"UP主: {info['owner']}")
     print(f"封面: {info['pic']}")
 
-    # 分享链接输出随输入形式：av 输入输出 b23.tv/av…，BV 输入输出 b23.tv/BV…
+    # 分享链接输出随输入形式：av 输入输出 <域名>/av…，BV 输入输出 <域名>/BV…（域名随 --short-domain 选择）
     share_id = f"av{vid}" if kind == 'av' else vid
-    html_content = build_html_clip(share_id, info['title'], info['owner'], info['pic'])
+    html_content = build_html_clip(share_id, info['title'], info['owner'], info['pic'], short_domain=args.short_domain)
     try:
         set_html(html_content)
         print("✅ 视频信息已复制到剪贴板（HTML格式）。")
