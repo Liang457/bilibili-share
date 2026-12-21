@@ -75,3 +75,7 @@ python register.py  # 注册 gkbilishare:// 协议
 python main.py --short-domain bili2233.cn BV1xx411c7mD
 python main.py -d bili33.cn https://b23.tv/ss73077
 ```
+
+## 许可证
+
+[AGPL-3.0-or-later](LICENSE)，Copyright © 2026 Cool-GK。提交 `ebd55f7` 及之前的版本按 MIT 发布。

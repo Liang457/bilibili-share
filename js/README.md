@@ -56,4 +56,4 @@
 
 ## 许可证
 
-本项目基于 [MIT 许可证](LICENSE) 开源。
+本项目基于 [AGPL-3.0-or-later](LICENSE) 发布，提交 `ebd55f7` 及之前的版本按 MIT 发布。
