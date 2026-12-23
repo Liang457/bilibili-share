@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 富文本分享
 // @namespace    https://cool-gk.cn/
-// @version      0.11
+// @version      0.12
 // @description  复制视频/番剧/动态信息（HTML 格式）——真短链优先，番剧保留源链接；替换原分享按钮行为
 // @author       cool-gk
 // @match        https://www.bilibili.com/video/*
@@ -358,6 +358,25 @@
     }
 
     /**
+     * 解析直播动态 major.live_rcmd.content（JSON 字符串）里的直播间标题/封面
+     */
+    function liveRcmdInfo(major) {
+        try {
+            const info = (JSON.parse((major.live_rcmd || {}).content || '{}').live_play_info) || {};
+            return { title: info.title || '', cover: info.cover || '' };
+        } catch (e) {
+            return { title: '', cover: '' };
+        }
+    }
+
+    /**
+     * 去掉零宽字符与所有空白，用于正文匹配（卡片文本里话题之间带 U+200B）
+     */
+    function normalizeText(s) {
+        return String(s || '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/\s+/g, '');
+    }
+
+    /**
      * 解析通用 web-dynamic/v1/detail 的 item（modules 为对象）
      */
     function parseDynamicGeneric(item) {
@@ -380,6 +399,10 @@
         } else if (major.article) {
             title = major.article.title || '';
             pic = (major.article.covers || [])[0] || '';
+        } else if (major.live_rcmd) {
+            const live = liveRcmdInfo(major);
+            title = live.title ? `直播：${live.title}` : '';
+            pic = live.cover;
         }
         // 转发动态：外层无正文时用被转发内容补标题/配图
         if (item.orig && !title && !desc) {
@@ -472,6 +495,17 @@
     }
 
     /**
+     * 展示用文案：取首行（长文动态不把整篇正文塞进「」），超 100 字截断加省略号
+     */
+    function clipDynamicTitle(s) {
+        let t = String(s || '').replace(/\u200b/g, '').trim();
+        const firstLine = t.split(/\r?\n/)[0].trim();
+        if (firstLine.length >= 4) t = firstLine;
+        if (t.length > 100) t = t.slice(0, 100) + '…';
+        return t;
+    }
+
+    /**
      * 分享一条动态：富文本（正文/作者/真短链/配图）写剪贴板
      */
     async function shareDynamic(id) {
@@ -490,7 +524,7 @@
         }
         let html;
         if (info) {
-            const t = escapeHtml(info.title);
+            const t = escapeHtml(clipDynamicTitle(info.title));
             const o = escapeHtml(info.owner);
             const parts = [`「${t}」——${o}`, `<a href="${shortLink}">${shortLink}</a>`];
             if (info.pic) parts.push(`<img src="${escapeHtml(info.pic)}" alt="${t}">`);
@@ -502,17 +536,18 @@
         showNotification(info ? '动态信息已复制到剪贴板（HTML 格式）' : '动态详情获取失败，仅复制了短链');
     }
 
-    // ----- 空间页：点击动态卡片「转发」图标触发分享 -----
-    // 卡片 DOM 里的 opus 链接可直出 ID；没有时用页面已拉过的 feed/space 响应按正文匹配 id_str
-    const spaceFeedItems = [];
-    let spaceFeedOffset = '';
-    let spaceFeedDone = false;
+    // ----- 动态列表页（space 空间页 / t 站动态首页）：点击卡片「转发」图标触发分享 -----
+    // 卡片 DOM 里没有动态 ID 时，调列表接口（feed/space 或 feed/all）按 BV/正文匹配 id_str
+    const feedItems = [];
+    let feedOffset = '';
+    let feedDone = false;
 
     function dynamicItemTexts(it) {
         const out = [];
         const add = (s) => {
-            const t = String(s || '').replace(/\s+/g, '');
-            if (t.length >= 4) out.push(t);
+            const t = normalizeText(s);
+            // 「转发动态」是转发卡片的默认文案，几乎每张转发卡都有，不能当匹配依据
+            if (t.length >= 4 && t !== '转发动态') out.push(t);
         };
         const collect = (d) => {
             add((d.desc || {}).text);
@@ -521,38 +556,60 @@
             add(major.opus && major.opus.summary && major.opus.summary.text);
             add(major.archive && major.archive.title);
             add(major.article && major.article.title);
+            if (major.live_rcmd) add(liveRcmdInfo(major).title);
         };
         collect(((it.modules || {}).module_dynamic) || {});
         if (it.orig) collect(((it.orig.modules || {}).module_dynamic) || {});
         return out;
     }
 
-    async function loadSpaceFeedPage() {
-        if (spaceFeedDone) return;
-        const midMatch = location.pathname.match(/^\/(\d+)/);
-        if (!midMatch) { spaceFeedDone = true; return; }
+    async function loadFeedPage() {
+        if (feedDone) return;
+        let url;
+        if (location.hostname === 'space.bilibili.com') {
+            const midMatch = location.pathname.match(/^\/(\d+)/);
+            if (!midMatch) { feedDone = true; return; }
+            url = `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${midMatch[1]}&offset=${encodeURIComponent(feedOffset)}&timezone_offset=-480&platform=web&features=itemOpusStyle`;
+        } else {
+            // t.bilibili.com 动态首页：feed/all，按响应 offset 翻页
+            url = `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?offset=${encodeURIComponent(feedOffset)}&timezone_offset=-480&type=all&platform=web&features=itemOpusStyle`;
+        }
         // 列表接口带 cookie 不验 wbi，可自带 itemOpusStyle 拿到 opus 正文/标题
-        const url = `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${midMatch[1]}&offset=${encodeURIComponent(spaceFeedOffset)}&timezone_offset=-480&platform=web&features=itemOpusStyle`;
         const r = await fetch(url, { credentials: 'include' });
         const d = await r.json();
-        if (!d || d.code !== 0) { spaceFeedDone = true; return; }
+        if (!d || d.code !== 0) { feedDone = true; return; }
         const data = d.data || {};
-        for (const it of data.items || []) spaceFeedItems.push(it);
-        spaceFeedOffset = data.offset || '';
-        if (!spaceFeedOffset || data.has_more === false) spaceFeedDone = true;
+        for (const it of data.items || []) feedItems.push(it);
+        feedOffset = data.offset || '';
+        if (!feedOffset || data.has_more === false) feedDone = true;
     }
 
-    function findInSpaceFeed(card) {
-        const cardText = (card.innerText || '').replace(/\s+/g, '');
+    function findInFeed(card) {
+        const cardText = normalizeText(card.innerText);
+        const cardHtml = card.outerHTML || '';
         let best = null;
         let bestLen = 0;
-        for (const it of spaceFeedItems) {
+        for (const it of feedItems) {
             if (!it.id_str) continue;
+            // 视频动态卡片 DOM 里带 BV 号，优先按 BV 精确匹配
+            const major = (((it.modules || {}).module_dynamic) || {}).major || {};
+            const origMajor = ((((it.orig || {}).modules || {}).module_dynamic) || {}).major || {};
+            const bvids = [major.archive && major.archive.bvid, origMajor.archive && origMajor.archive.bvid];
+            if (bvids.some((b) => b && cardHtml.includes(b))) return it.id_str;
             for (const t of dynamicItemTexts(it)) {
-                const probe = cardText.includes(t) ? t : (t.length > 20 && cardText.includes(t.slice(0, 20)) ? t.slice(0, 20) : '');
-                if (probe && probe.length > bestLen) {
-                    best = it.id_str;
-                    bestLen = probe.length;
+                // 整句 → 长文 20 字前缀 → 按标点/表情符号切出的分段（卡片里表情渲染成图片，文字会缺一截）
+                const probes = [t];
+                for (const seg of t.split(/[\[\]【】，。！？,.!?;；:：、]/)) {
+                    if (seg.length >= 6) probes.push(seg);
+                }
+                for (const p of probes) {
+                    let probe = '';
+                    if (cardText.includes(p)) probe = p;
+                    else if (p === t && p.length > 20 && cardText.includes(p.slice(0, 20))) probe = p.slice(0, 20);
+                    if (probe && probe.length > bestLen) {
+                        best = it.id_str;
+                        bestLen = probe.length;
+                    }
                 }
             }
         }
@@ -560,19 +617,23 @@
     }
 
     async function resolveCardDynamicId(card) {
-        const byUrl = card.outerHTML.match(/bilibili\.com\/opus\/(\d{15,20})/);
-        if (byUrl) return byUrl[1];
+        // 卡片 DOM 里的 opus 链接只在「非转发卡」上可靠：转发卡的链接指向被转发的原动态
+        const isForwardCard = !!card.querySelector('.bili-dyn-content__forw__desc, .bili-dyn-content__orig__author');
+        if (!isForwardCard) {
+            const byUrl = card.outerHTML.match(/bilibili\.com\/opus\/(\d{15,20})/);
+            if (byUrl) return byUrl[1];
+        }
         try {
             for (let page = 0; page < 5; page++) {
-                const hit = findInSpaceFeed(card);
+                const hit = findInFeed(card);
                 if (hit) return hit;
-                if (spaceFeedDone) break;
-                await loadSpaceFeedPage();
+                if (feedDone) break;
+                await loadFeedPage();
             }
-            return findInSpaceFeed(card);
+            return findInFeed(card);
         } catch (e) {
-            console.warn('[Bilibili 富文本分享] 读取空间动态列表失败:', e);
-            return findInSpaceFeed(card);
+            console.warn('[Bilibili 富文本分享] 读取动态列表失败:', e);
+            return findInFeed(card);
         }
     }
 

@@ -30,9 +30,11 @@
 ### 动态分享
 
 - **动态详情页**（`t.bilibili.com/<id>`、`www.bilibili.com/opus/<id>`）：用菜单「📤 富文本分享当前页」触发
-- **空间页**（`space.bilibili.com/<mid>/dynamic`）：网页端卡片没有原生分享按钮，点击卡片操作栏的「转发」图标即触发本脚本（保留原转发功能，延迟 0.5s 复制富文本）；卡片 DOM 无 opus 链接时，用页面同源接口 `feed/space`（带 `itemOpusStyle`）按正文匹配动态 ID
-- 动态信息获取：先调带登录态的通用 `web-dynamic/v1/detail?features=itemOpusStyle`（覆盖文字/图文/视频/转发全部类型），失败回退免登录的 `opus/detail`；都拿不到时退化为「动态」+短链
-- 复制格式：`「正文/标题」——作者<br><a href="短链">短链</a><br><img src="配图" alt="标题">`（无配图则无 `<img>`）
+- **动态列表页**（`space.bilibili.com/<mid>/dynamic` 空间页、`t.bilibili.com/` 动态首页）：网页端卡片没有原生分享按钮，点击卡片操作栏的「转发」图标即触发本脚本（保留原转发功能，延迟 0.5s 复制富文本）
+- 列表页动态 ID 识别：非转发卡优先读卡片 DOM 的 `data-url="//www.bilibili.com/opus/<id>"`（转发卡的该链接指向原动态，不可用）；其余调同源列表接口——空间页 `feed/space`、动态首页 `feed/all`（带 cookie 不验 wbi，带 `itemOpusStyle`），按 BV 号精确匹配或按正文/标题/直播标题匹配 `id_str`，最多翻 5 页；卡片里表情渲染成图片导致文字缺一截时按标点分段匹配
+- 动态类型：文字/图文/专栏（opus）、视频、转发、直播（标题取 `live_rcmd.content` 内 JSON 的直播间标题，文案作「直播：<标题>」）
+- 动态信息获取：先调带登录态的通用 `web-dynamic/v1/detail?features=itemOpusStyle`（覆盖全部类型），失败回退免登录的 `opus/detail`；都拿不到时退化为「动态」+短链
+- 复制格式：`「正文/标题」——作者<br><a href="短链">短链</a><br><img src="配图" alt="标题">`（无配图则无 `<img>`）；文案取正文首行、超 100 字截断加省略号
 
 ### 消息通知开关
 点击 Tampermonkey 菜单中的「🔔 消息通知：开启（点击关闭）」可关闭消息弹窗，再次点击可重新开启。
@@ -60,7 +62,7 @@ Tampermonkey 菜单中只有一项「🌐 输出短链域名：<当前域名>（
 ## 注意事项
 
 - 脚本使用了 B 站的公开 API，首次调用时可能会提示「脚本试图访问跨域资源」，请勾选「始终允许」避免重复提示
-- 在 `https://www.bilibili.com/video/*`、`/festival/*`、`/bangumi/play/*`、`/opus/*`、`https://t.bilibili.com/*`、`https://space.bilibili.com/*` 页面生效
+- 在 `https://www.bilibili.com/video/*`、`/festival/*`、`/bangumi/play/*`、`/opus/*`、`https://t.bilibili.com/*`（含动态首页）、`https://space.bilibili.com/*` 页面生效
 - 若页面未检测到 BV 号/av 号/动态 ID 或 API 请求失败，会通过通知提示错误信息
 
 ## 许可证

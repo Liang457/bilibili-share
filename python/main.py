@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import sys
@@ -204,6 +205,15 @@ def _parse_dynamic_common(item: dict) -> dict:
         title = major['article'].get('title') or ''
         covers = major['article'].get('covers') or []
         pic = covers[0] if covers else ''
+    elif major.get('live_rcmd'):
+        # 直播动态：标题/封面藏在 live_rcmd.content 的 JSON 字符串里
+        try:
+            live = (json.loads(major['live_rcmd'].get('content') or '{}').get('live_play_info') or {})
+        except ValueError:
+            live = {}
+        if live.get('title'):
+            title = f"直播：{live['title']}"
+        pic = live.get('cover') or ''
     # 转发动态：外层无正文时用被转发内容补标题/配图
     orig = item.get('orig')
     if orig and not title and not desc:
@@ -329,6 +339,16 @@ def build_html_clip(short_url: str, title: str, owner: str, pic_url: str) -> str
     )
     return html
 
+def _clip_dynamic_title(s: str) -> str:
+    """展示用文案：取首行（长文动态不把整篇正文塞进「」），超 100 字截断加省略号"""
+    t = (s or '').replace('\u200b', '').strip()
+    first = t.split('\n', 1)[0].strip()
+    if len(first) >= 4:
+        t = first
+    if len(t) > 100:
+        t = t[:100] + '…'
+    return t
+
 def handle_dynamic(dyn_id: str, short_domain: str = DEFAULT_SHORT_DOMAIN):
     """处理动态：获取信息、生成真短链（失败回退 opus 长链）、写剪贴板。"""
     try:
@@ -352,7 +372,7 @@ def handle_dynamic(dyn_id: str, short_domain: str = DEFAULT_SHORT_DOMAIN):
         print(f"标题: {info['title']}")
         print(f"UP主: {info['owner']}")
         print(f"配图: {info['pic']}")
-        title = escape(info['title'])
+        title = escape(_clip_dynamic_title(info['title']))
         owner = escape(info['owner'])
         parts = [f"「{title}」——{owner}", link_html]
         if info['pic']:

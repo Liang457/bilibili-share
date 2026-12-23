@@ -36,7 +36,7 @@ python register.py  # 注册 gkbilishare:// 协议
 | 番剧单集 | `/bangumi/play/ep123` | `b23.tv/ep123` |
 | 番剧季度 | `/bangumi/play/ss123` | `b23.tv/ss123` |
 | 动态详情（JS/Python CLI） | `t.bilibili.com/<id>`、`/opus/<id>` | `b23.tv/xxxxxxx`（真短码） |
-| 空间页动态卡片（JS） | `space.bilibili.com/<mid>/dynamic`，点卡片「转发」图标 | `b23.tv/xxxxxxx`（真短码） |
+| 动态列表卡片（JS） | `space.bilibili.com/<mid>/dynamic`、`t.bilibili.com/` 动态首页，点卡片「转发」图标 | `b23.tv/xxxxxxx`（真短码） |
 
 > JS 与 Python CLI 均对普通视频与动态调用 B 站官方 `x/share/click` 接口生成真短码短链（形如 `b23.tv/GNI7zRx`，无需登录）。动态需带 `share_origin=dynamic` + `share_id=dt.dt-detail.0.0.pv`，否则接口只回 `OK` 不给链接。视频接口失败时回退为按页面/输入形式拼接（`b23.tv/av…` / `b23.tv/BV…`），动态回退为 `/opus/<id>` 网页链接。番剧（ep/ss）暂无可用生成接口，维持拼接。真短码跨 6 个官方短链域名通用，切换域名只替换前缀。
 >
@@ -62,7 +62,8 @@ python register.py  # 注册 gkbilishare:// 协议
 
 - 文字/图文/专栏等 opus 格式动态走免登录的 `opus/detail` 接口（需带主站 `buvid3`，脚本自动预热会话获取）
 - 视频、转发等旧格式动态的详情接口游客返回 `-352`，此时用环境变量 `BILI_COOKIE` 传整段 Cookie 头（至少含 `SESSDATA`）调通用 `detail` 接口；不设也能生成短链，只是文案退化为「动态」+短链
-- 动态正文/作者名做了 HTML 转义
+- 动态类型覆盖文字/图文/专栏（opus）、视频、转发、直播（标题取 `live_rcmd.content` 里的直播间标题）
+- 复制文案取正文首行、超 100 字截断加省略号；正文/作者名做了 HTML 转义
 
 ## 输出短链域名
 
