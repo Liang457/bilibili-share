@@ -122,8 +122,37 @@ def fetch_video_info(video_id: str, kind: str = 'bv') -> dict:
     return {
         'title': info.get('title', '无标题'),
         'owner': info.get('owner', {}).get('name', '未知作者'),
-        'pic': info.get('pic', '')
+        'pic': info.get('pic', ''),
+        'aid': info.get('aid', 0)
     }
+
+def generate_short_url(aid) -> str | None:
+    """
+    调用 B 站官方 x/share/click 接口生成真正的短码短链（形如 https://b23.tv/GNI7zRx）。
+    无需登录（buvid 传任意非空字符串即可）。
+    成功返回完整短链 URL，失败返回 None。
+    """
+    data = {
+        'buvid': 'qwq',
+        'build': '6114514',
+        'platform': 'unix',
+        'share_channel': 'COPY',
+        'share_mode': '4',
+        'share_id': 'main.ugc-video-detail.0.0.pv',
+        'oid': str(aid),
+    }
+    try:
+        resp = requests.post('https://api.bilibili.com/x/share/click', data=data, headers=API_HEADERS, timeout=10)
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        print(f"短链生成接口请求失败: {e}")
+        return None
+    if payload.get('code') != 0:
+        print(f"短链生成接口返回错误 (code {payload.get('code')}): {payload.get('message')}")
+        return None
+    match = re.search(r'https://b23\.tv/\w+', payload.get('data', {}).get('content', ''))
+    return match.group(0) if match else None
 
 def fetch_bangumi_info(**kwargs) -> dict:
     """
@@ -161,9 +190,8 @@ def fetch_bangumi_info(**kwargs) -> dict:
         'pic': result.get('cover', '')
     }
 
-def build_html_clip(share_id: str, title: str, owner: str, pic_url: str, short_domain: str = DEFAULT_SHORT_DOMAIN) -> str:
+def build_html_clip(short_url: str, title: str, owner: str, pic_url: str) -> str:
     """生成要放入剪贴板的 HTML 内容"""
-    short_url = f"https://{short_domain}/{share_id}"
     html = (
         f"「{title}」——{owner}<br>"
         f"<a href='{short_url}'>{short_url}</a><br>"
@@ -280,9 +308,20 @@ def main():
     print(f"UP主: {info['owner']}")
     print(f"封面: {info['pic']}")
 
-    # 分享链接输出随输入形式：av 输入输出 <域名>/av…，BV 输入输出 <域名>/BV…（域名随 --short-domain 选择）
-    share_id = f"av{vid}" if kind == 'av' else vid
-    html_content = build_html_clip(share_id, info['title'], info['owner'], info['pic'], short_domain=args.short_domain)
+    # 优先调用官方接口生成真短码短链；失败时回退为拼接 <域名>/av… 或 <域名>/BV…
+    short_url = generate_short_url(info['aid'])
+    if short_url:
+        print(f"已生成官方短链: {short_url}")
+        if args.short_domain != DEFAULT_SHORT_DOMAIN:
+            # 短码在各官方短链域名间通用（跨域 302 落到同一目标），按需替换域名
+            short_url = short_url.replace(f"https://{DEFAULT_SHORT_DOMAIN}/", f"https://{args.short_domain}/", 1)
+            print(f"已按 --short-domain 切换域名: {short_url}")
+    else:
+        share_id = f"av{vid}" if kind == 'av' else vid
+        short_url = f"https://{args.short_domain}/{share_id}"
+        print(f"短链生成失败，回退为拼接链接: {short_url}")
+
+    html_content = build_html_clip(short_url, info['title'], info['owner'], info['pic'])
     try:
         set_html(html_content)
         print("✅ 视频信息已复制到剪贴板（HTML格式）。")

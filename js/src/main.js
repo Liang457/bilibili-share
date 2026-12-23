@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Bilibili 富文本分享
 // @namespace    https://cool-gk.cn/
-// @version      0.9
-// @description  从分享链接提取 BV 号/av 号并复制视频信息（HTML 格式）——替换原分享按钮行为
+// @version      0.10
+// @description  复制视频信息（HTML 格式）——真短链优先，番剧保留源链接；替换原分享按钮行为
 // @author       cool-gk
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/festival/*
 // @match        https://www.bilibili.com/bangumi/play/*
+// @connect      api.bilibili.com
 // @grant        GM_xmlhttpRequest
 // @grant        GM_notification
 // @grant        GM_registerMenuCommand
@@ -57,8 +58,8 @@
     }
 
     // ----- 输出短链域名选择 -----
-    // 「输出短链域名」菜单项 ID 列表，用于切换后注销旧项并重新注册以刷新 ✓ 标记
-    let shortDomainMenuIds = [];
+    // 单一循环菜单项：点击切换到清单中的下一个域名（避免 6 项平铺占菜单）
+    let shortDomainMenuId = null;
 
     /**
      * 读取当前输出短链域名
@@ -78,34 +79,36 @@
     }
 
     /**
-     * 注册「输出短链域名」菜单项：每个域名注册一项，当前选中项文案末尾加 ✓
+     * 把官方接口返回的 b23.tv 短链换成当前所选域名（短码跨官方域名通用）
+     * @param {string} shortUrl - 形如 https://b23.tv/xxxx 的短链
+     * @returns {string} 换域后的短链
      */
-    function registerShortDomainMenus() {
-        const current = getShortDomain();
-        shortDomainMenuIds = SHORT_DOMAINS.map((domain) => {
-            return GM_registerMenuCommand(`🌐 输出短链域名：${domain}${domain === current ? ' ✓' : ''}`, () => {
-                GM_setValue(SHORT_DOMAIN_KEY, domain);
-                showNotification(`输出短链域名已切换为 ${domain}`);
-                unregisterShortDomainMenus();
-                registerShortDomainMenus();
-            });
-        });
+    function applyShortDomain(shortUrl) {
+        const domain = getShortDomain();
+        if (domain === DEFAULT_SHORT_DOMAIN) return shortUrl;
+        return shortUrl.replace(`https://${DEFAULT_SHORT_DOMAIN}/`, `https://${domain}/`);
     }
 
     /**
-     * 注销「输出短链域名」菜单项
+     * 注册「输出短链域名」菜单项：单项循环切换，文案显示当前域名
      */
-    function unregisterShortDomainMenus() {
-        for (const id of shortDomainMenuIds) {
-            GM_unregisterMenuCommand(id);
+    function registerShortDomainMenu() {
+        if (shortDomainMenuId !== null) {
+            GM_unregisterMenuCommand(shortDomainMenuId);
         }
-        shortDomainMenuIds = [];
+        shortDomainMenuId = GM_registerMenuCommand(`🌐 输出短链域名：${getShortDomain()}（点击切换）`, () => {
+            const idx = SHORT_DOMAINS.indexOf(getShortDomain());
+            const next = SHORT_DOMAINS[(idx + 1) % SHORT_DOMAINS.length];
+            GM_setValue(SHORT_DOMAIN_KEY, next);
+            showNotification(`输出短链域名已切换为 ${next}`);
+            registerShortDomainMenu();
+        });
     }
 
     // 注册油猴菜单命令（手动触发）
     GM_registerMenuCommand("📤 富文本分享视频", doShare);
     GM_registerMenuCommand(isNotificationEnabled() ? '🔔 消息通知：开启（点击关闭）' : '🔔 消息通知：关闭（点击开启）', toggleNotification);
-    registerShortDomainMenus();
+    registerShortDomainMenu();
 
     /**
      * 核心分享函数：获取视频信息并复制 HTML 到剪贴板
@@ -146,9 +149,15 @@
                 return;
             }
 
-            // 分享链接输出随页面形式：av 页输出 /av…，BV 页输出 /BV…（域名随油猴菜单选择）
-            const shareId = kind === 'av' ? `av${videoId}` : videoId;
-            const shortLink = buildShortUrl(shareId);
+            // 优先调用官方 x/share/click 生成真短码短链；失败回退为拼接（av 页输出 /av…，BV 页输出 /BV…）
+            let shortLink = await generateShortUrl(info.aid);
+            if (shortLink) {
+                shortLink = applyShortDomain(shortLink);
+            } else {
+                console.warn('[Bilibili 富文本分享] 短链生成接口失败，回退为拼接链接');
+                const shareId = kind === 'av' ? `av${videoId}` : videoId;
+                shortLink = buildShortUrl(shareId);
+            }
             const html = `「${info.title}」——${info.owner}<br><a href="${shortLink}">${shortLink}</a><br><img src="${info.pic}" alt="${info.title}">`;
 
             GM_setClipboard(html, 'html');
@@ -183,7 +192,7 @@
      * 通过视频编号调用 Bilibili API 获取视频信息
      * @param {string} id - 视频编号（BV 号或 av 号数字部分）
      * @param {string} kind - 'bv' 用 bvid 查询，'av' 用 aid 查询
-     * @returns {Promise<{title:string, owner:string, pic:string}|null>}
+     * @returns {Promise<{title:string, owner:string, pic:string, aid:number}|null>}
      */
     function fetchBilibiliInfo(id, kind = 'bv') {
         const param = kind === 'av' ? `aid=${id}` : `bvid=${id}`;
@@ -198,7 +207,8 @@
                             resolve({
                                 title: data.data.title,
                                 owner: data.data.owner.name,
-                                pic: data.data.pic
+                                pic: data.data.pic,
+                                aid: data.data.aid
                             });
                         } else {
                             console.error('API 返回错误:', data);
@@ -211,6 +221,46 @@
                 },
                 onerror: function (err) {
                     console.error('请求 API 失败:', err);
+                    resolve(null);
+                }
+            });
+        });
+    }
+
+    /**
+     * 调用 B 站官方 x/share/click 接口生成真短码短链（形如 https://b23.tv/GNI7zRx）。
+     * 无需登录（buvid 传任意非空字符串即可）。
+     * @param {number} aid - 视频 aid
+     * @returns {Promise<string|null>} 完整短链 URL，失败返回 null
+     */
+    function generateShortUrl(aid) {
+        const body = [
+            'buvid=qwq',
+            'build=6114514',
+            'platform=unix',
+            'share_channel=COPY',
+            'share_mode=4',
+            `share_id=${encodeURIComponent('main.ugc-video-detail.0.0.pv')}`,
+            `oid=${encodeURIComponent(aid)}`
+        ].join('&');
+        return new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url: 'https://api.bilibili.com/x/share/click',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                data: body,
+                onload: function (resp) {
+                    try {
+                        const data = JSON.parse(resp.responseText);
+                        const m = ((data.data && data.data.content) || '').match(/https:\/\/b23\.tv\/\w+/);
+                        resolve(m ? m[0] : null);
+                    } catch (e) {
+                        console.error('解析短链生成响应失败:', e);
+                        resolve(null);
+                    }
+                },
+                onerror: function (err) {
+                    console.error('短链生成请求失败:', err);
                     resolve(null);
                 }
             });
