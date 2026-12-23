@@ -1,6 +1,8 @@
 import argparse
+import os
 import re
 import sys
+from html import escape
 from urllib.parse import urlencode
 
 import requests
@@ -49,6 +51,17 @@ def extract_av_number(text: str) -> str | None:
     match = re.search(pattern, text, re.IGNORECASE)
     return match.group(1) if match else None
 
+def extract_dynamic_id(text: str) -> str | None:
+    """从文本中提取动态 ID：t.bilibili.com/<id>、www/m.bilibili.com/opus/<id> 或纯 15-20 位数字"""
+    m = re.search(r't\.bilibili\.com/(\d{15,20})', text)
+    if m:
+        return m.group(1)
+    m = re.search(r'bilibili\.com/opus/(\d{15,20})', text)
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r'(\d{15,20})', text.strip())
+    return m.group(1) if m else None
+
 def resolve_from_short_url(short_url: str) -> dict | None:
     """
     访问短链接，跟随重定向，从最终 URL 中提取 video/PGC 信息。
@@ -69,6 +82,11 @@ def resolve_from_short_url(short_url: str) -> dict | None:
     pgc = re.search(r'/bangumi/play/(ep|ss)(\d+)', final_url)
     if pgc:
         return {'type': pgc.group(1), 'id': pgc.group(2)}
+
+    # 方法1.5：检测最终 URL 是否为动态（/opus/<id> 或 t.bilibili.com/<id>）
+    dyn = re.search(r'(?:/opus/|t\.bilibili\.com/)(\d{15,20})', final_url)
+    if dyn:
+        return {'type': 'dynamic', 'id': dyn.group(1)}
 
     # 方法2：从最终 URL 中提取 BV 号
     bv = extract_bv_number(final_url)
@@ -126,10 +144,11 @@ def fetch_video_info(video_id: str, kind: str = 'bv') -> dict:
         'aid': info.get('aid', 0)
     }
 
-def generate_short_url(aid) -> str | None:
+def generate_short_url(oid, kind: str = 'video') -> str | None:
     """
     调用 B 站官方 x/share/click 接口生成真正的短码短链（形如 https://b23.tv/GNI7zRx）。
     无需登录（buvid 传任意非空字符串即可）。
+    kind='video' 时 oid 为视频 aid；kind='dynamic' 时 oid 为动态 ID（需 share_origin=dynamic，否则接口只回 OK 不给链接）。
     成功返回完整短链 URL，失败返回 None。
     """
     data = {
@@ -139,8 +158,10 @@ def generate_short_url(aid) -> str | None:
         'share_channel': 'COPY',
         'share_mode': '4',
         'share_id': 'main.ugc-video-detail.0.0.pv',
-        'oid': str(aid),
+        'oid': str(oid),
     }
+    if kind == 'dynamic':
+        data.update({'share_id': 'dt.dt-detail.0.0.pv', 'share_origin': 'dynamic'})
     try:
         resp = requests.post('https://api.bilibili.com/x/share/click', data=data, headers=API_HEADERS, timeout=10)
         resp.raise_for_status()
@@ -153,6 +174,115 @@ def generate_short_url(aid) -> str | None:
         return None
     match = re.search(r'https://b23\.tv/\w+', payload.get('data', {}).get('content', ''))
     return match.group(0) if match else None
+
+def _first_pic(pics) -> str:
+    for p in pics or []:
+        if isinstance(p, dict):
+            url = p.get('url') or p.get('image_url') or p.get('src') or ''
+            if url:
+                return url
+    return ''
+
+def _parse_dynamic_common(item: dict) -> dict:
+    """解析 web-dynamic/v1/detail 的 item（modules 为 dict）。"""
+    mods = item.get('modules') or {}
+    owner = (mods.get('module_author') or {}).get('name', '')
+    dyn = mods.get('module_dynamic') or {}
+    major = dyn.get('major') or {}
+    desc = (dyn.get('desc') or {}).get('text') or ''
+    title, pic = '', ''
+    if major.get('opus'):
+        title = major['opus'].get('title') or ''
+        desc = desc or ((major['opus'].get('summary') or {}).get('text') or '')
+        pic = _first_pic(major['opus'].get('pics'))
+    elif major.get('draw'):
+        pic = _first_pic(major['draw'].get('items'))
+    elif major.get('archive'):
+        title = major['archive'].get('title') or ''
+        pic = major['archive'].get('cover') or ''
+    elif major.get('article'):
+        title = major['article'].get('title') or ''
+        covers = major['article'].get('covers') or []
+        pic = covers[0] if covers else ''
+    # 转发动态：外层无正文时用被转发内容补标题/配图
+    orig = item.get('orig')
+    if orig and not title and not desc:
+        od = (orig.get('modules') or {}).get('module_dynamic') or {}
+        omajor = od.get('major') or {}
+        desc = (od.get('desc') or {}).get('text') or ''
+        if omajor.get('opus'):
+            title = omajor['opus'].get('title') or ''
+            pic = _first_pic(omajor['opus'].get('pics'))
+        elif omajor.get('archive'):
+            title = omajor['archive'].get('title') or ''
+            pic = omajor['archive'].get('cover') or ''
+        elif omajor.get('draw'):
+            pic = _first_pic(omajor['draw'].get('items'))
+    clean = lambda s: (s or '').replace('\u200b', '').strip()
+    return {'title': clean(title) or clean(desc) or '动态', 'owner': owner or '未知作者', 'pic': pic}
+
+def _parse_dynamic_opus(item: dict) -> dict:
+    """解析 opus/detail 的 item（modules 为 list，每项 module_type + 实际字段）。"""
+    mods = {m.get('module_type'): m for m in (item.get('modules') or [])}
+    owner = ((mods.get('MODULE_TYPE_AUTHOR') or {}).get('module_author') or {}).get('name', '')
+    title = ((mods.get('MODULE_TYPE_TITLE') or {}).get('module_title') or {}).get('text', '')
+    content = (mods.get('MODULE_TYPE_CONTENT') or {}).get('module_content') or {}
+    texts = []
+    pic = ''
+    for p in content.get('paragraphs') or []:
+        pt = p.get('para_type')
+        if pt == 1:
+            for n in ((p.get('text') or {}).get('nodes') or []):
+                texts.append((n.get('word') or {}).get('words') or (n.get('rich') or {}).get('text') or '')
+        elif pt == 2 and not pic:
+            pic = _first_pic((p.get('pic') or {}).get('pics'))
+    title = (title or '').replace('\u200b', '').strip()
+    desc = ''.join(texts).replace('\u200b', '').strip()
+    return {'title': title or desc or '动态', 'owner': owner or '未知作者', 'pic': pic}
+
+def fetch_dynamic_info(dyn_id: str) -> dict:
+    """
+    获取动态信息。先走免登录的 opus/detail（覆盖文字/图文/专栏等 opus 格式）；
+    视频/转发等旧格式需登录态，用环境变量 BILI_COOKIE（整段 Cookie 头）调通用 detail 接口。
+    成功返回 {'title','owner','pic'}，失败抛 RuntimeError。
+    """
+    # 预热会话拿 buvid3（opus/detail 免登录但需要 buvid3，否则 -352）
+    sess = requests.Session()
+    sess.headers.update(API_HEADERS)
+    try:
+        sess.get('https://www.bilibili.com/', timeout=10)
+    except requests.exceptions.RequestException:
+        pass
+
+    # 1) opus 格式（免登录）
+    try:
+        resp = sess.get('https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail',
+                        params={'id': dyn_id, 'timezone_offset': '-480'}, timeout=10)
+        data = resp.json()
+    except (requests.exceptions.RequestException, ValueError):
+        data = {}
+    item = (data.get('data') or {}).get('item')
+    if data.get('code') == 0 and item:
+        return _parse_dynamic_opus(item)
+
+    # 2) 通用 detail（视频/转发等，需要登录态 cookie）
+    cookie = os.environ.get('BILI_COOKIE', '').strip()
+    if cookie:
+        sess.headers['Cookie'] = cookie
+    try:
+        resp = sess.get('https://api.bilibili.com/x/polymer/web-dynamic/v1/detail',
+                        params={'id': dyn_id, 'timezone_offset': '-480', 'features': 'itemOpusStyle'}, timeout=10)
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        raise RuntimeError(f"网络请求失败: {e}")
+    if payload.get('code') != 0:
+        hint = '' if cookie else '（视频/转发类动态需登录态，请设置环境变量 BILI_COOKIE）'
+        raise RuntimeError(f"API 返回错误 (code {payload.get('code')}): {payload.get('message')}{hint}")
+    item = (payload.get('data') or {}).get('item')
+    if not item:
+        raise RuntimeError("动态信息获取失败（空 item）")
+    return _parse_dynamic_common(item)
 
 def fetch_bangumi_info(**kwargs) -> dict:
     """
@@ -198,6 +328,44 @@ def build_html_clip(short_url: str, title: str, owner: str, pic_url: str) -> str
         f"<img src='{pic_url}' alt='{title}'>"
     )
     return html
+
+def handle_dynamic(dyn_id: str, short_domain: str = DEFAULT_SHORT_DOMAIN):
+    """处理动态：获取信息、生成真短链（失败回退 opus 长链）、写剪贴板。"""
+    try:
+        info = fetch_dynamic_info(dyn_id)
+    except RuntimeError as e:
+        print(f"获取动态信息失败: {e}")
+        info = None
+
+    short_url = generate_short_url(dyn_id, kind='dynamic')
+    if short_url:
+        print(f"已生成官方短链: {short_url}")
+        if short_domain != DEFAULT_SHORT_DOMAIN:
+            short_url = short_url.replace(f"https://{DEFAULT_SHORT_DOMAIN}/", f"https://{short_domain}/", 1)
+            print(f"已按 --short-domain 切换域名: {short_url}")
+    else:
+        short_url = f"https://www.bilibili.com/opus/{dyn_id}"
+        print(f"短链生成失败，回退为网页链接: {short_url}")
+
+    link_html = f"<a href='{short_url}'>{short_url}</a>"
+    if info:
+        print(f"标题: {info['title']}")
+        print(f"UP主: {info['owner']}")
+        print(f"配图: {info['pic']}")
+        title = escape(info['title'])
+        owner = escape(info['owner'])
+        parts = [f"「{title}」——{owner}", link_html]
+        if info['pic']:
+            parts.append(f"<img src='{escape(info['pic'])}' alt='{title}'>")
+        html_content = '<br>'.join(parts)
+    else:
+        html_content = f"「动态」<br>{link_html}"
+    try:
+        set_html(html_content)
+        print("✅ 动态信息已复制到剪贴板（HTML格式）。")
+    except Exception as e:
+        print(f"❌ 剪贴板写入失败: {e}")
+        sys.exit(1)
 
 def handle_pgc(pgc_type: str, pgc_id: str, input_text: str, short_domain: str = DEFAULT_SHORT_DOMAIN):
     """处理番剧/电影/电视剧：调 API、拼 HTML、写剪贴板。不返回（成功 exit，失败 sys.exit）。"""
@@ -248,6 +416,13 @@ def main():
         handle_pgc(pgc_match.group(1), pgc_match.group(2), input_text, short_domain=args.short_domain)
         return
 
+    # 步骤0.5：检测是否为动态（t.bilibili.com/<id>、/opus/<id> 或纯 15-20 位数字 ID）
+    dyn_id = extract_dynamic_id(input_text)
+    if dyn_id:
+        print(f"检测到动态 ID: {dyn_id}")
+        handle_dynamic(dyn_id, short_domain=args.short_domain)
+        return
+
     # 识别结果统一用 (kind, id) 表示：kind 为 'bv'/'av'，id 为 BV 号或 av 数字串
     kind = None
     vid = None
@@ -263,6 +438,10 @@ def main():
             if resolved['type'] in ('ep', 'ss'):
                 print(f"通过短链接解析到番剧 ({resolved['type']}{resolved['id']})")
                 handle_pgc(resolved['type'], resolved['id'], input_text, short_domain=args.short_domain)
+                return
+            if resolved['type'] == 'dynamic':
+                print(f"通过短链接解析到动态: {resolved['id']}")
+                handle_dynamic(resolved['id'], short_domain=args.short_domain)
                 return
             kind, vid = resolved['type'], resolved['id']
             print(f"通过短链接解析到 {'av 号' if kind == 'av' else 'BV 号'}: {'av' + vid if kind == 'av' else vid}")
@@ -283,7 +462,7 @@ def main():
 
     # 步骤3：若仍未获得编号，报错退出
     if not vid:
-        print("错误：未能从输入中识别出有效的 BV 号、av 号或番剧 ID。")
+        print("错误：未能从输入中识别出有效的 BV 号、av 号、动态 ID 或番剧 ID。")
         print("支持的格式示例：")
         print("  - BV1xx411c7mD")
         print("  - av170001")
@@ -292,6 +471,9 @@ def main():
         print("  - https://b23.tv/xxxxxx")
         print("  - https://bili2233.cn/xxxxxx（也支持 bili22.cn、bili23.cn、bili33.cn、bili23.tv）")
         print("  - https://b23.tv/av170001")
+        print("  - https://t.bilibili.com/1284851494705692674")
+        print("  - https://www.bilibili.com/opus/1284851494705692674")
+        print("  - 1284851494705692674（动态 ID，15-20 位数字）")
         print("  - https://www.bilibili.com/bangumi/play/ep1183104")
         print("  - https://b23.tv/ss73077")
         print("  - 输出域名可用 --short-domain（-d）指定，默认 b23.tv")

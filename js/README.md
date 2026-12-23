@@ -1,13 +1,14 @@
 # bilibili-share-js
 
-一个篡改猴插件，用于替代B站网页端自带的分享功能，可以复制出标题、作者、短链和视频封面。
+一个篡改猴插件，用于替代B站网页端自带的分享功能，可以复制出标题、作者、短链和封面。支持视频、番剧、动态。
 
 ## 功能特性
 
 - 替换B站视频页面的原生分享按钮，点击后自动复制富文本信息
 - 支持通过油猴菜单命令手动触发分享
 - 提取视频的 BV 号/av 号、标题、作者、封面图、短链接
-- 普通视频调用 B 站官方 `x/share/click` 接口生成真短码短链（形如 `b23.tv/GNI7zRx`，无需登录）；接口失败时回退为拼接（BV 页 `b23.tv/BV…`，av 页 `b23.tv/av…`）
+- 普通视频与动态调用 B 站官方 `x/share/click` 接口生成真短码短链（形如 `b23.tv/GNI7zRx`，无需登录）；视频接口失败时回退为拼接（BV 页 `b23.tv/BV…`，av 页 `b23.tv/av…`），动态回退 `/opus/<id>` 网页链接
+- 动态需带 `share_origin=dynamic` + `share_id=dt.dt-detail.0.0.pv`；动态正文/作者名做 HTML 转义
 - 番剧（ep/ss）无可用生成接口，保留源链接拼接（`b23.tv/ep…` / `b23.tv/ss…`）
 - 支持通过油猴菜单切换输出短链域名：6 个 B 站官方短链域名可选，默认 `b23.tv`
 - 将信息格式化为 HTML 并复制到剪贴板，可直接粘贴到支持富文本的编辑器（如 Word、QQ、微信等）
@@ -24,7 +25,14 @@
 访问任意 B 站视频页面（如 `https://www.bilibili.com/video/BV1xx...`），点击页面上的分享按钮（通常在视频工具栏左侧），脚本会自动复制视频信息。
 
 ### 手动触发
-点击浏览器工具栏中的 Tampermonkey 图标，选择菜单中的「📤 富文本分享视频」，同样会执行复制操作。
+点击浏览器工具栏中的 Tampermonkey 图标，选择菜单中的「📤 富文本分享当前页」，同样会执行复制操作（视频页、番剧页、`t.bilibili.com/<id>` 与 `/opus/<id>` 动态详情页均可）。
+
+### 动态分享
+
+- **动态详情页**（`t.bilibili.com/<id>`、`www.bilibili.com/opus/<id>`）：用菜单「📤 富文本分享当前页」触发
+- **空间页**（`space.bilibili.com/<mid>/dynamic`）：网页端卡片没有原生分享按钮，点击卡片操作栏的「转发」图标即触发本脚本（保留原转发功能，延迟 0.5s 复制富文本）；卡片 DOM 无 opus 链接时，用页面同源接口 `feed/space`（带 `itemOpusStyle`）按正文匹配动态 ID
+- 动态信息获取：先调带登录态的通用 `web-dynamic/v1/detail?features=itemOpusStyle`（覆盖文字/图文/视频/转发全部类型），失败回退免登录的 `opus/detail`；都拿不到时退化为「动态」+短链
+- 复制格式：`「正文/标题」——作者<br><a href="短链">短链</a><br><img src="配图" alt="标题">`（无配图则无 `<img>`）
 
 ### 消息通知开关
 点击 Tampermonkey 菜单中的「🔔 消息通知：开启（点击关闭）」可关闭消息弹窗，再次点击可重新开启。
@@ -52,8 +60,8 @@ Tampermonkey 菜单中只有一项「🌐 输出短链域名：<当前域名>（
 ## 注意事项
 
 - 脚本使用了 B 站的公开 API，首次调用时可能会提示「脚本试图访问跨域资源」，请勾选「始终允许」避免重复提示
-- 在 `https://www.bilibili.com/video/*`、`/festival/*`、`/bangumi/play/*` 页面生效
-- 若页面未检测到 BV 号/av 号或 API 请求失败，会通过通知提示错误信息
+- 在 `https://www.bilibili.com/video/*`、`/festival/*`、`/bangumi/play/*`、`/opus/*`、`https://t.bilibili.com/*`、`https://space.bilibili.com/*` 页面生效
+- 若页面未检测到 BV 号/av 号/动态 ID 或 API 请求失败，会通过通知提示错误信息
 
 ## 许可证
 
